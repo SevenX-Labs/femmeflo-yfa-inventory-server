@@ -1,13 +1,24 @@
 import { z } from "zod";
 
+export const verifyShiftFaceSchema = z.strictObject({
+  facePhoto: z.string().trim().min(32, "Face photo is required").max(7_000_000),
+  purpose: z.enum(["START", "END"]).default("START"),
+});
+
+export const verifyShiftBiometricSchema = z.strictObject({
+  purpose: z.enum(["START", "END"]).default("START"),
+});
+
 export const startShiftSchema = z.strictObject({
   latitude: z.number().min(-90).max(90),
   longitude: z.number().min(-180).max(180),
   address: z.string().trim().max(500).optional(),
   faceVerified: z.boolean().optional(),
-  facePhoto: z.string().optional(),
+  facePhoto: z.string().max(7_000_000).optional(),
   faceConfidence: z.number().optional(),
   faceMethod: z.string().optional(),
+  faceVerificationToken: z.string().max(4096).optional(),
+  backupPassword: z.string().min(4).max(200).optional(),
 });
 
 export const checkInSchema = z.strictObject({
@@ -34,9 +45,11 @@ export const endShiftSchema = z.strictObject({
   address: z.string().trim().max(500).optional(),
   notes: z.string().trim().max(1000).optional(),
   faceVerified: z.boolean().optional(),
-  facePhoto: z.string().optional(),
+  facePhoto: z.string().max(7_000_000).optional(),
   faceConfidence: z.number().optional(),
   faceMethod: z.string().optional(),
+  faceVerificationToken: z.string().max(4096).optional(),
+  backupPassword: z.string().min(4).max(200).optional(),
 });
 
 export const listShiftsQuerySchema = z.strictObject({
@@ -49,6 +62,8 @@ export const listShiftsQuerySchema = z.strictObject({
   status: z.enum(["ACTIVE", "COMPLETED", "CANCELLED"]).optional(),
 });
 
+export type VerifyShiftFaceInput = z.infer<typeof verifyShiftFaceSchema>;
+export type VerifyShiftBiometricInput = z.infer<typeof verifyShiftBiometricSchema>;
 export type StartShiftInput = z.infer<typeof startShiftSchema>;
 export type CheckInInput = z.infer<typeof checkInSchema>;
 export type CheckOutInput = z.infer<typeof checkOutSchema>;

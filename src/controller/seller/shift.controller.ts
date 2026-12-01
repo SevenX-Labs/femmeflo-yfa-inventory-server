@@ -8,14 +8,40 @@ import {
   checkOutSchema,
   endShiftSchema,
   listShiftsQuerySchema,
+  verifyShiftFaceSchema,
+  verifyShiftBiometricSchema,
 } from "../shift.validation.js";
 
 export function createSellerShiftController(service: ShiftService) {
   return {
+    verifyFace: async (request: Request, response: Response) => {
+      const user = response.locals.authUser as PublicUser;
+      const input = parseInput(verifyShiftFaceSchema, request.body);
+      const result = await service.verifyShiftFace(user.id, input);
+      response.json({
+        success: true,
+        message: result.matched
+          ? `Face verified (${Math.round(result.confidence * 100)}% match)`
+          : "Live face photo captured",
+        data: result,
+      });
+    },
+
+    verifyBiometric: async (request: Request, response: Response) => {
+      const user = response.locals.authUser as PublicUser;
+      const input = parseInput(verifyShiftBiometricSchema, request.body);
+      const result = await service.verifyShiftBiometricBackup(user.id, input);
+      response.json({
+        success: true,
+        message: "Biometric backup verified",
+        data: result,
+      });
+    },
+
     start: async (request: Request, response: Response) => {
       const user = response.locals.authUser as PublicUser;
       const input = parseInput(startShiftSchema, request.body);
-      const shift = await service.startShift(user.id, input);
+      const shift = await service.startShift(user.id, input, { requireVerification: true });
       response.status(201).json({
         success: true,
         message: "Shift started",
@@ -58,7 +84,7 @@ export function createSellerShiftController(service: ShiftService) {
     end: async (request: Request, response: Response) => {
       const user = response.locals.authUser as PublicUser;
       const input = parseInput(endShiftSchema, request.body);
-      const shift = await service.endShift(user.id, input);
+      const shift = await service.endShift(user.id, input, { requireVerification: true });
       response.json({
         success: true,
         message: `Shift completed. Total distance: ${shift.totalDistanceKm} km`,

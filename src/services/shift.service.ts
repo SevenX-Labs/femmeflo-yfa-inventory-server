@@ -1,3 +1,4 @@
+import bcrypt from "bcrypt";
 import type { PrismaClient, Prisma } from "../generated/prisma/client.js";
 import type {
   StartShiftInput,
@@ -5,10 +6,17 @@ import type {
   CheckOutInput,
   EndShiftInput,
   ListShiftsQuery,
+  VerifyShiftFaceInput,
 } from "../controller/shift.validation.js";
 import { HttpError } from "../middleware/validation.js";
 import { realtimeHub } from "./realtime/realtime.service.js";
 import { calculateRouteDistanceKm } from "../utils/distance.utils.js";
+import {
+  signShiftFaceProofToken,
+  verifyShiftFaceProofToken,
+  verifyShiftSelfie,
+  type ShiftFacePurpose,
+} from "./faceVerification.service.js";
 
 type VisitWithTiming = {
   checkInTime: Date;
@@ -110,14 +118,168 @@ function aggregateShiftSummary(
   };
 }
 
+const LEGACY_STUB_FACE_PHOTOS = new Set([
+  "verified_selfie_start",
+  "verified_selfie_end",
+  "standard_shift_attendance",
+  "biometric_fingerprint_verified",
+  "mobile_password_verified",
+  "device_biometric_verified",
+  "biometric_fingerprint_start",
+  "mobile_password_start",
+]);
+
+async function resolveShiftVerification(
+  database: PrismaClient,
+  sellerId: string,
+  purpose: ShiftFacePurpose,
+  input: {
+    faceVerificationToken?: string | undefined;
+    facePhoto?: string | undefined;
+    faceMethod?: string | undefined;
+    backupPassword?: string | undefined;
+  },
+  options?: { adminOverride?: boolean; requireVerification?: boolean }
+): Promise<{
+  faceVerified: boolean;
+  facePhoto: string | null;
+  faceConfidence: number | null;
+  faceMethod: string | null;
+}> {
+  if (options?.adminOverride) {
+    return {
+      faceVerified: false,
+      facePhoto: null,
+      faceConfidence: null,
+      faceMethod: "ADMIN_FORCE_END",
+    };
+  }
+
+  if (input.faceVerificationToken) {
+    const proof = verifyShiftFaceProofToken(input.faceVerificationToken, sellerId, purpose);
+    return {
+      faceVerified: Boolean(proof.verified),
+      facePhoto: proof.photoUrl ?? null,
+      faceConfidence: typeof proof.confidence === "number" ? proof.confidence : null,
+      faceMethod: proof.method || "FACE_MATCH_VERIFIED",
+    };
+  }
+
+  const trimmedPhoto = input.facePhoto?.trim();
+  if (trimmedPhoto && !LEGACY_STUB_FACE_PHOTOS.has(trimmedPhoto)) {
+    const user = await database.user.findUnique({
+      where: { id: sellerId },
+      select: { id: true, facePhotoUrl: true, faceEmbedding: true },
+    });
+    if (!user) throw new HttpError(404, "Employee account not found");
+
+    const verifiedFace = await verifyShiftSelfie({
+      userId: sellerId,
+      purpose,
+      facePhotoInput: trimmedPhoto,
+      referenceEmbedding: Array.isArray(user.faceEmbedding) ? user.faceEmbedding : [],
+      referencePhotoUrl: user.facePhotoUrl ?? null,
+    });
+    return {
+      faceVerified: verifiedFace.verified,
+      facePhoto: verifiedFace.photoUrl,
+      faceConfidence: verifiedFace.confidence,
+      faceMethod: verifiedFace.method,
+    };
+  }
+
+  if (input.backupPassword) {
+    const user = await database.user.findUnique({
+      where: { id: sellerId },
+      select: { id: true, passwordHash: true },
+    });
+    if (!user) throw new HttpError(404, "Employee account not found");
+
+    const passwordMatches = await bcrypt.compare(input.backupPassword, user.passwordHash);
+    if (!passwordMatches) {
+      throw new HttpError(401, "Invalid backup password. Please enter your account login password.");
+    }
+
+    return {
+      faceVerified: false,
+      facePhoto: null,
+      faceConfidence: 1.0,
+      faceMethod: input.faceMethod === "FINGERPRINT_BACKUP" ? "FINGERPRINT_BACKUP" : "PASSWORD_BACKUP",
+    };
+  }
+
+  if (options?.requireVerification) {
+    throw new HttpError(
+      400,
+      "Live face verification or a valid Password Backup is required for duty shift attendance."
+    );
+  }
+
+  return {
+    faceVerified: false,
+    facePhoto: null,
+    faceConfidence: null,
+    faceMethod: input.faceMethod ?? null,
+  };
+}
+
 export function createShiftService(database: PrismaClient) {
   return {
-    startShift: async (sellerId: string, input: StartShiftInput) => {
+    verifyShiftFace: async (sellerId: string, input: VerifyShiftFaceInput) => {
+      const user = await database.user.findUnique({
+        where: { id: sellerId },
+        select: { id: true, facePhotoUrl: true, faceEmbedding: true },
+      });
+      if (!user) throw new HttpError(404, "Employee account not found");
+
+      return verifyShiftSelfie({
+        userId: sellerId,
+        purpose: input.purpose,
+        facePhotoInput: input.facePhoto,
+        referenceEmbedding: Array.isArray(user.faceEmbedding) ? user.faceEmbedding : [],
+        referencePhotoUrl: user.facePhotoUrl ?? null,
+      });
+    },
+
+    verifyShiftBiometricBackup: async (
+      sellerId: string,
+      input: { purpose: ShiftFacePurpose }
+    ) => {
+      const user = await database.user.findUnique({
+        where: { id: sellerId },
+        select: { id: true },
+      });
+      if (!user) throw new HttpError(404, "Employee account not found");
+
+      const verificationToken = signShiftFaceProofToken({
+        sub: sellerId,
+        purpose: input.purpose,
+        photoUrl: "",
+        confidence: 1.0,
+        method: "FINGERPRINT_BACKUP",
+        verified: false,
+      });
+
+      return {
+        verified: false,
+        method: "FINGERPRINT_BACKUP",
+        confidence: 1.0,
+        verificationToken,
+      };
+    },
+
+    startShift: async (
+      sellerId: string,
+      input: StartShiftInput,
+      options?: { requireVerification?: boolean }
+    ) => {
       const existing = await database.shift.findFirst({
         where: { sellerId, status: "ACTIVE" },
         include: { visits: { orderBy: { checkInTime: "asc" } } },
       });
       if (existing) return existing;
+
+      const proof = await resolveShiftVerification(database, sellerId, "START", input, options);
 
       const shift = await database.shift.create({
         data: {
@@ -125,8 +287,10 @@ export function createShiftService(database: PrismaClient) {
           startLatitude: input.latitude,
           startLongitude: input.longitude,
           startAddress: input.address ?? null,
-          startFaceVerified: input.faceVerified ?? true,
-          startFacePhoto: input.facePhoto ?? null,
+          startFaceVerified: proof.faceVerified,
+          startFacePhoto: proof.facePhoto,
+          startFaceConfidence: proof.faceConfidence,
+          startFaceMethod: proof.faceMethod,
         },
         include: { visits: true },
       });
@@ -247,7 +411,11 @@ export function createShiftService(database: PrismaClient) {
       return updatedVisit;
     },
 
-    endShift: async (sellerId: string, input: EndShiftInput) => {
+    endShift: async (
+      sellerId: string,
+      input: EndShiftInput,
+      options?: { adminOverride?: boolean; requireVerification?: boolean }
+    ) => {
       const shift = await database.shift.findFirst({
         where: { sellerId, status: "ACTIVE" },
         include: { visits: { orderBy: { checkInTime: "asc" } } },
@@ -255,6 +423,8 @@ export function createShiftService(database: PrismaClient) {
       if (!shift) {
         throw new HttpError(400, "No active shift found");
       }
+
+      const proof = await resolveShiftVerification(database, sellerId, "END", input, options);
 
       const now = new Date();
       const uncheckedOut = shift.visits.filter((v) => !v.checkOutTime);
@@ -287,8 +457,10 @@ export function createShiftService(database: PrismaClient) {
           endLatitude: input.latitude,
           endLongitude: input.longitude,
           endAddress: input.address ?? null,
-          endFaceVerified: input.faceVerified ?? true,
-          endFacePhoto: input.facePhoto ?? null,
+          endFaceVerified: proof.faceVerified,
+          endFacePhoto: proof.facePhoto,
+          endFaceConfidence: proof.faceConfidence,
+          endFaceMethod: proof.faceMethod,
           totalDistanceKm,
           status: "COMPLETED",
           notes: input.notes ?? null,

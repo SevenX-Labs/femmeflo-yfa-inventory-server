@@ -26,10 +26,12 @@ export type AuthUser = {
   salesTargetPackets?: number | null;
   salesTargetPeriod?: "DAILY" | "MONTHLY";
   targetBonusPaise?: number | null;
-};                       
+  facePhotoUrl?: string | null;
+};
 
 export type PublicUser = Omit<AuthUser, "passwordHash" | "tokenVersion"> & {
   sessionRole?: Role;
+  hasFaceEnrolled?: boolean;
 };
 
 export const authUserSelect = {
@@ -58,6 +60,7 @@ export const authUserSelect = {
   salesTargetPackets: true,
   salesTargetPeriod: true,
   targetBonusPaise: true,
+  facePhotoUrl: true,
 } as const;
 
 export function toPublicUser(user: AuthUser): PublicUser {
@@ -85,6 +88,8 @@ export function toPublicUser(user: AuthUser): PublicUser {
     salesTargetPackets: user.salesTargetPackets ?? null,
     salesTargetPeriod: user.salesTargetPeriod ?? "MONTHLY",
     targetBonusPaise: user.targetBonusPaise ?? null,
+    facePhotoUrl: user.facePhotoUrl ?? null,
+    hasFaceEnrolled: Boolean(user.facePhotoUrl),
   };
 }
 
@@ -112,4 +117,5 @@ export const publicUserSelect = {
   salesTargetPackets: true,
   salesTargetPeriod: true,
   targetBonusPaise: true,
+  facePhotoUrl: true,
 } as const;

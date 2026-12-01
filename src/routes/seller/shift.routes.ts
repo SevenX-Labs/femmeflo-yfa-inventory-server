@@ -7,6 +7,8 @@ export function createSellerShiftRoutes(database: PrismaClient) {
   const router = Router();
   const controller = createSellerShiftController(createShiftService(database));
 
+  router.post("/verify-face", controller.verifyFace);
+  router.post("/verify-biometric", controller.verifyBiometric);
   router.post("/start", controller.start);
   router.get("/current", controller.current);
   router.post("/check-in", controller.checkIn);

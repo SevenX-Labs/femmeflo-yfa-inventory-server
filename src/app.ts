@@ -103,7 +103,7 @@ export function createApp({
     // Avoid logging URLs/query strings that could contain password-reset tokens.
     app.use(morgan(":method :status :response-time ms"));
   }
-  app.use(express.json({ limit: "100kb" }));
+  app.use(express.json({ limit: "6mb" }));
   app.use("/api/v1", globalApiRateLimiter);
   setupSwagger(app);
   app.get("/", (_request, response) => {

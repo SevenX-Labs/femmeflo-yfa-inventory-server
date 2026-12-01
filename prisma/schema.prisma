@@ -91,6 +91,9 @@ model User {
   village         String?
   // Keep the list small; business permissions remain validated in code.
   permissions     String[] @default([])
+  facePhotoUrl    String?
+  faceEmbedding   Float[]  @default([])
+  faceUpdatedAt   DateTime?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
@@ -473,14 +476,18 @@ model Shift {
   startLatitude   Float
   startLongitude    Float
   startAddress      String?
-  startFaceVerified Boolean?    @default(false)
-  startFacePhoto    String?
-  endTime           DateTime?
-  endLatitude       Float?
-  endLongitude      Float?
-  endAddress        String?
-  endFaceVerified   Boolean?    @default(false)
-  endFacePhoto      String?
+  startFaceVerified   Boolean?    @default(false)
+  startFacePhoto      String?
+  startFaceConfidence Float?
+  startFaceMethod     String?
+  endTime             DateTime?
+  endLatitude         Float?
+  endLongitude        Float?
+  endAddress          String?
+  endFaceVerified     Boolean?    @default(false)
+  endFacePhoto        String?
+  endFaceConfidence   Float?
+  endFaceMethod       String?
   totalDistanceKm Float       @default(0)
   status          ShiftStatus @default(ACTIVE)
   notes           String?

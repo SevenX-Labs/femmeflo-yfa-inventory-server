@@ -1,8 +1,10 @@
 import bcrypt from "bcrypt";
+import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "../generated/prisma/client.js";
 import type { CreateManagerInput, CreateSellerInput, ListUsersInput, UpdateUserInput } from "../controller/user.validation.js";
 import { HttpError } from "../middleware/validation.js";
 import { publicUserSelect, type PublicUser } from "./auth/auth.types.js";
+import { uploadUserReferenceFace } from "./faceVerification.service.js";
 
 export const userListSelect = {
   ...publicUserSelect,
@@ -102,6 +104,10 @@ function sellerTerritory(input: Territory, manager: Territory) {
 // Shared by Admin and Manager services so creation follows the same rules.
 export async function createSeller(database: PrismaClient, input: CreateSellerInput) {
   const passwordHash = await bcrypt.hash(input.password, 12);
+  const rawFacePhoto = cleanStr(input.facePhoto);
+  const faceEnrollment = rawFacePhoto
+    ? await uploadUserReferenceFace(`seller-${randomUUID()}`, rawFacePhoto)
+    : null;
   let attempts = 0;
   while (true) {
     try {
@@ -127,6 +133,13 @@ export async function createSeller(database: PrismaClient, input: CreateSellerIn
           managerId: manager.id,
           ...territory,
           ...normalizeCreateTargetFields(input),
+          ...(faceEnrollment
+            ? {
+                facePhotoUrl: faceEnrollment.facePhotoUrl,
+                faceEmbedding: faceEnrollment.faceEmbedding,
+                faceUpdatedAt: new Date(),
+              }
+            : {}),
         }, select: publicUserSelect });
         await tx.stockLocation.create({ data: { type: "SELLER", name: seller.name, sellerId: seller.id } });
         return seller;
@@ -147,6 +160,10 @@ export async function createManager(database: PrismaClient, input: CreateManager
   const passwordHash = await bcrypt.hash(input.password, 12);
   const employeeCode = cleanStr(input.employeeCode);
   const isSeller = Boolean(input.isSeller);
+  const rawFacePhoto = cleanStr(input.facePhoto);
+  const faceEnrollment = rawFacePhoto
+    ? await uploadUserReferenceFace(`manager-${randomUUID()}`, rawFacePhoto)
+    : null;
 
   return database.$transaction(async (tx) => {
     const manager = await tx.user.create({
@@ -170,6 +187,13 @@ export async function createManager(database: PrismaClient, input: CreateManager
         district: cleanStr(input.district),
         village: cleanStr(input.village),
         ...normalizeCreateTargetFields(input),
+        ...(faceEnrollment
+          ? {
+              facePhotoUrl: faceEnrollment.facePhotoUrl,
+              faceEmbedding: faceEnrollment.faceEmbedding,
+              faceUpdatedAt: new Date(),
+            }
+          : {}),
       },
       select: userListSelect,
     });
@@ -213,6 +237,10 @@ export async function getUser(database: PrismaClient, scope: Prisma.UserWhereInp
 
 export async function updateUser(database: PrismaClient, roleOrScope: "MANAGER" | "SELLER" | Prisma.UserWhereInput, id: string, input: UpdateUserInput) {
   const scope: Prisma.UserWhereInput = typeof roleOrScope === "string" ? { role: roleOrScope } : roleOrScope;
+  const rawFacePhoto = cleanStr(input.facePhoto);
+  const faceEnrollment = rawFacePhoto
+    ? await uploadUserReferenceFace(id, rawFacePhoto)
+    : null;
   return database.$transaction(async (tx) => {
     const existing = await tx.user.findFirst({ where: { AND: [scope, { id }] }, select: publicUserSelect });
     const role = existing?.role;
@@ -231,9 +259,18 @@ export async function updateUser(database: PrismaClient, roleOrScope: "MANAGER" 
     const {
       name, phone, alternatePhone, email, active, state, district, village,
       designation, employeeCode, address, pincode, aadharNumber, drivingLicense, education, managerId, isSeller,
-      salesTargetPackets, salesTargetPeriod, targetBonusPaise, dailyTarget,
+      salesTargetPackets, salesTargetPeriod, targetBonusPaise, dailyTarget, removeFacePhoto,
     } = input;
     const data: Prisma.UserUpdateInput = {};
+    if (faceEnrollment) {
+      data.facePhotoUrl = faceEnrollment.facePhotoUrl;
+      data.faceEmbedding = faceEnrollment.faceEmbedding;
+      data.faceUpdatedAt = new Date();
+    } else if (removeFacePhoto === true) {
+      data.facePhotoUrl = null;
+      data.faceEmbedding = [];
+      data.faceUpdatedAt = null;
+    }
     if (name !== undefined) data.name = name.trim();
     if (phone !== undefined) data.phone = phone;
     if (alternatePhone !== undefined) data.alternatePhone = cleanStr(alternatePhone);

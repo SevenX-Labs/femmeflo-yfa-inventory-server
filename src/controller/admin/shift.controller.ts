@@ -45,9 +45,9 @@ export function createAdminShiftController(service: ShiftService) {
         latitude: endLat,
         longitude: endLng,
         address: shift.startAddress || "Completed by Admin",
-        faceVerified: true,
+        faceVerified: false,
         notes: "Shift concluded by administrator",
-      });
+      }, { adminOverride: true });
       response.json({
         success: true,
         message: "Active shift successfully ended",

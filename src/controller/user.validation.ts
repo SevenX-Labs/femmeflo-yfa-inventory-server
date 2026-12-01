@@ -34,6 +34,7 @@ const userFields = {
     .max(100_000_000)
     .nullish(),
   dailyTarget: z.coerce.number().int().min(0).max(1_000_000).nullish(),
+  facePhoto: z.string().trim().max(7_000_000).nullish().or(z.literal("")),
 };
 
 function refineNoDuplicatePhone(data: { phone?: string | null | undefined; alternatePhone?: string | null | undefined }) {
@@ -95,6 +96,7 @@ export const updateUserSchema = z
     managerId: z.uuid().nullish().or(z.literal("")),
     active: z.boolean(),
     isSeller: z.boolean(),
+    removeFacePhoto: z.boolean(),
   })
   .partial()
   .refine((value) => Object.keys(value).length > 0, "Provide at least one field")
