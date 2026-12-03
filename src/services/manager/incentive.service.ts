@@ -716,6 +716,12 @@ export function createManagerIncentiveService(database: PrismaClient) {
           action: "TARGET_UPDATED",
           targetUserIds: [seller.id, manager.id],
           targetRoles: ["ADMIN", "MANAGER", "SELLER"],
+          data: {
+            userId: seller.id,
+            userName: updatedUser.name,
+            targetPackets: updatedUser.salesTargetPackets,
+            targetPeriod: updatedUser.salesTargetPeriod,
+          },
         });
 
         return {

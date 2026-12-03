@@ -165,6 +165,12 @@ export function createAdminIncentiveService(database: PrismaClient) {
         action: "TARGET_UPDATED",
         targetUserIds: [userId],
         targetRoles: ["ADMIN", "MANAGER", "SELLER"],
+        data: {
+          userId,
+          userName: updatedUser.name,
+          targetPackets: updatedUser.salesTargetPackets,
+          targetPeriod: updatedUser.salesTargetPeriod,
+        },
       });
 
       return {
@@ -686,6 +692,22 @@ export function createAdminIncentiveService(database: PrismaClient) {
           history,
           recalculatedSalesCount: salesToUpdate.length,
         };
+      }).then((res) => {
+        realtimeHub.publish({
+          type: "SALE_STATUS_UPDATE",
+          actorId: adminId,
+          role: "ADMIN",
+          entityId: userId,
+          action: "INCENTIVE_RATE_UPDATED",
+          targetUserIds: [userId],
+          targetRoles: ["SUPER_ADMIN", "MANAGER"],
+          data: {
+            userId,
+            userName: user.name,
+            ratePaise: input.ratePaise,
+          },
+        });
+        return res;
       });
     },
 
@@ -811,6 +833,24 @@ export function createAdminIncentiveService(database: PrismaClient) {
           },
         });
 
+        return adjustment;
+      }).then((adjustment) => {
+        realtimeHub.publish({
+          type: "SALE_STATUS_UPDATE",
+          actorId: adminId,
+          role: "ADMIN",
+          entityId: adjustment.id,
+          action: "INCENTIVE_ADJUSTMENT",
+          targetUserIds: [userId],
+          targetRoles: ["SUPER_ADMIN", "MANAGER"],
+          data: {
+            userId,
+            userName: user.name,
+            adjustmentType: input.type,
+            amountPaise: input.amountPaise,
+            reason: input.reason,
+          },
+        });
         return adjustment;
       });
     },
@@ -952,6 +992,24 @@ export function createAdminIncentiveService(database: PrismaClient) {
           },
         });
 
+        return payout;
+      }).then((payout) => {
+        realtimeHub.publish({
+          type: "SALE_STATUS_UPDATE",
+          actorId: adminId,
+          role: "ADMIN",
+          entityId: payout.id,
+          action: "INCENTIVE_PAYOUT",
+          targetUserIds: [userId],
+          targetRoles: ["SUPER_ADMIN", "MANAGER"],
+          data: {
+            userId,
+            userName: user.name,
+            amountPaise: input.amountPaise,
+            paymentMethod: input.paymentMethod,
+            referenceId: input.referenceId,
+          },
+        });
         return payout;
       });
     },

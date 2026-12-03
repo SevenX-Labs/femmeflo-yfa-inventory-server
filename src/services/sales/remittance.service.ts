@@ -157,6 +157,12 @@ export async function markSalePaymentSent(
     targetRoles: ["SUPER_ADMIN", "MANAGER"],
     data: {
       saleId,
+      sellerId: updatedSale.sellerId,
+      sellerName: updatedSale.seller?.name,
+      shopName: updatedSale.customer?.shopName,
+      totalPaise: updatedSale.totalPaise,
+      quantity: updatedSale.quantity,
+      paymentMode: updatedSale.paymentMode,
       paymentSentAt: sentAt.toISOString(),
       paymentSentRemark: remark,
     },
@@ -264,7 +270,9 @@ export async function receiveAndCompleteSales(
   });
 
   const sellerIds = Array.from(new Set(sales.map((s) => s.sellerId)));
+  const salesById = new Map(sales.map((s) => [s.id, s]));
   for (const sale of completedSales) {
+    const srcSale = salesById.get(sale.id);
     realtimeHub.publish({
       type: "SALE_STATUS_UPDATE",
       actorId: adminId,
@@ -275,6 +283,12 @@ export async function receiveAndCompleteSales(
       targetRoles: ["SUPER_ADMIN", "MANAGER"],
       data: {
         saleId: sale.id,
+        sellerId: sale.sellerId,
+        sellerName: srcSale?.seller?.name,
+        shopName: srcSale?.customer?.shopName,
+        totalPaise: sale.totalPaise,
+        quantity: sale.quantity,
+        invoiceNumber: srcSale?.invoice?.number,
         status: "COMPLETED",
         paymentReceivedAt: receivedAt.toISOString(),
         paymentReceivedRemark: remark,

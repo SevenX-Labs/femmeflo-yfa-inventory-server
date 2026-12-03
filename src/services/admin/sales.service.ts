@@ -6,6 +6,7 @@ import { processInvoicePdf } from "../pdf.service.js";
 import { createInvoiceWithSequentialNumber } from "../invoice/invoiceNumber.js";
 import { receiveAndCompleteSales } from "../sales/remittance.service.js";
 import { getCachedBusinessSettings } from "../settings.cache.js";
+import { realtimeHub } from "../realtime/realtime.service.js";
 
 export function createAdminSalesService(database: PrismaClient) {
   return {
@@ -402,6 +403,26 @@ export function createAdminSalesService(database: PrismaClient) {
           console.warn("Background PDF generation warning:", err);
         });
       }
+
+      realtimeHub.publish({
+        type: "SALE_STATUS_UPDATE",
+        actorId: adminId,
+        role: "SUPER_ADMIN",
+        entityId: result.sale.id,
+        action: result.newInvoiceId ? "APPROVE" : "ADMIN_UPDATE",
+        targetUserIds: [result.sale.sellerId, adminId],
+        targetRoles: ["SUPER_ADMIN", "MANAGER"],
+        data: {
+          saleId: result.sale.id,
+          sellerId: result.sale.sellerId,
+          sellerName: result.sale.seller?.name,
+          shopName: result.sale.customer?.shopName,
+          totalPaise: result.sale.totalPaise,
+          quantity: result.sale.quantity,
+          invoiceNumber: result.sale.invoice?.number,
+          status: result.sale.status,
+        },
+      });
 
       return result.sale;
     },

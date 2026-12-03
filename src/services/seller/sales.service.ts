@@ -347,7 +347,13 @@ export function createSellerSalesService(database: PrismaClient) {
           action: "CREATE_PENDING",
           targetUserIds: [sellerId],
           targetRoles: ["SUPER_ADMIN", "MANAGER"],
-          data: { saleId: result.sale.id, sellerId, status: "PENDING_APPROVAL" },
+          data: {
+            saleId: result.sale.id,
+            sellerId,
+            totalPaise: grandTotalPaise,
+            quantity: totalQuantity,
+            status: "PENDING_APPROVAL",
+          },
         });
       } else {
         realtimeHub.publish({
@@ -358,7 +364,13 @@ export function createSellerSalesService(database: PrismaClient) {
           action: "CREATE_CONFIRMED",
           targetUserIds: [sellerId],
           targetRoles: ["SUPER_ADMIN", "MANAGER"],
-          data: { saleId: result.sale.id, sellerId, status: "CONFIRMED" },
+          data: {
+            saleId: result.sale.id,
+            sellerId,
+            totalPaise: grandTotalPaise,
+            quantity: totalQuantity,
+            status: "CONFIRMED",
+          },
         });
         realtimeHub.publish({
           type: "INVENTORY_UPDATE",
@@ -891,7 +903,13 @@ export function createSellerSalesService(database: PrismaClient) {
         action: "UPDATE",
         targetUserIds: [sellerId],
         targetRoles: ["SUPER_ADMIN", "MANAGER"],
-        data: { saleId, sellerId, status: result.sale.status },
+        data: {
+          saleId,
+          sellerId,
+          totalPaise: result.sale.totalPaise,
+          quantity: result.sale.quantity,
+          status: result.sale.status,
+        },
       });
       if (result.sale.status === "PENDING_APPROVAL") {
         realtimeHub.publish({

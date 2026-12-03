@@ -426,10 +426,16 @@ export function createAdminInventoryService(database: PrismaClient) {
           type: "INVENTORY_UPDATE",
           actorId,
           role: "SUPER_ADMIN",
+          entityId: destination.id,
           action: "TRANSFER",
+          targetUserIds: destination.sellerId ? [destination.sellerId, actorId] : [actorId],
+          targetRoles: ["SUPER_ADMIN", "MANAGER"],
           data: {
             sourceId: source.id,
+            sourceName: source.name,
             destinationId: destination.id,
+            destinationName: destination.name,
+            destinationSellerId: destination.sellerId,
             quantity: totalQty,
           },
         });

@@ -233,6 +233,9 @@ export function createAdminApprovalService(database: PrismaClient) {
 
       // Broadcast real-time updates for approvals, sale status, and stock deduction
       const targetUserIds = [result.updatedSale.sellerId, adminId];
+      const approvedQty = result.updatedSale.lineItems.length > 0
+        ? result.updatedSale.lineItems.reduce((sum, li) => sum + li.quantity, 0)
+        : result.updatedSale.quantity;
       realtimeHub.publish({
         type: "SALE_STATUS_UPDATE",
         actorId: adminId,
@@ -241,7 +244,16 @@ export function createAdminApprovalService(database: PrismaClient) {
         action: "APPROVE",
         targetUserIds,
         targetRoles: ["SUPER_ADMIN", "MANAGER"],
-        data: { saleId, sellerId: result.updatedSale.sellerId, status: "CONFIRMED" },
+        data: {
+          saleId,
+          sellerId: result.updatedSale.sellerId,
+          sellerName: result.updatedSale.seller?.name,
+          shopName: result.updatedSale.customer?.shopName,
+          totalPaise: result.updatedSale.totalPaise,
+          quantity: approvedQty,
+          invoiceNumber: result.invoice?.number,
+          status: "CONFIRMED",
+        },
       });
       realtimeHub.publish({
         type: "APPROVAL_UPDATE",
@@ -317,7 +329,15 @@ export function createAdminApprovalService(database: PrismaClient) {
         action: "REJECT",
         targetUserIds: rejectTargets,
         targetRoles: ["SUPER_ADMIN", "MANAGER"],
-        data: { saleId, sellerId: sale.sellerId, status: "REJECTED", reason: input.reason },
+        data: {
+          saleId,
+          sellerId: sale.sellerId,
+          shopName: sale.customer?.shopName,
+          totalPaise: sale.totalPaise,
+          quantity: totalQty,
+          status: "REJECTED",
+          reason: input.reason,
+        },
       });
       realtimeHub.publish({
         type: "APPROVAL_UPDATE",
