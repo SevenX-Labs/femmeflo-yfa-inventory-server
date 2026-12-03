@@ -236,6 +236,9 @@ export function createShiftService(database: PrismaClient) {
         userId: sellerId,
         purpose: input.purpose,
         facePhotoInput: input.facePhoto,
+        challengePhotoInput: input.challengePhoto ?? null,
+        challengeType: input.challengeType ?? null,
+        requireChallenge: true,
         referenceEmbedding: Array.isArray(user.faceEmbedding) ? user.faceEmbedding : [],
         referencePhotoUrl: user.facePhotoUrl ?? null,
       });

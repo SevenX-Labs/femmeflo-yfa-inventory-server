@@ -235,3 +235,99 @@ test("1:1 face verification matches registered face, blocks wrong person (403), 
   assert.equal(lastUpdatedShiftData.endFaceVerified, false);
   assert.equal(lastUpdatedShiftData.endFaceMethod, "PASSWORD_BACKUP");
 });
+
+test("Anti-spoof live human check blocks identical replay frames, missing challenge, and zero head movement, while allowing genuine 3D head turn", async () => {
+  const sellerEmbedding = Array.from({ length: 128 }, (_, i) => Math.sin(i + 2));
+  let frameCall = 0;
+
+  setFaceVerificationEngine({
+    async extractDescriptor() {
+      frameCall += 1;
+      // Call 1 & 2 (static non-moving photo test): identical yaw & noseOffsetRatio
+      if (frameCall <= 2) {
+        return {
+          embedding: sellerEmbedding,
+          detectionScore: 0.95,
+          realScore: 0.91,
+          liveScore: 0.90,
+          pose: { yaw: 0.01, pitch: 0.0, roll: 0.0, noseOffsetRatio: 0.0, boxWidth: 0.35, boxHeight: 0.42 },
+        };
+      }
+      // Call 3 (center) & Call 4 (turned head slightly left): genuine 3D yaw & nose shift
+      return {
+        embedding: sellerEmbedding,
+        detectionScore: 0.96,
+        realScore: 0.94,
+        liveScore: 0.92,
+        pose:
+          frameCall === 3
+            ? { yaw: 0.02, pitch: 0.01, roll: 0.0, noseOffsetRatio: 0.01, boxWidth: 0.36, boxHeight: 0.44 }
+            : { yaw: 0.21, pitch: 0.02, roll: 0.0, noseOffsetRatio: 0.14, boxWidth: 0.36, boxHeight: 0.44 },
+      };
+    },
+    compareDescriptors() {
+      return 0.91;
+    },
+  });
+
+  const frame1 = await makeDummyJpegBase64();
+  const raw2 = Buffer.alloc(200 * 200 * 3, 128);
+  const buf2 = await sharp(raw2, { raw: { width: 200, height: 200, channels: 3 } }).jpeg({ quality: 80 }).toBuffer();
+  const frame2 = `data:image/jpeg;base64,${buf2.toString("base64")}`;
+
+  // 1. Missing challengePhoto when requireChallenge=true is rejected
+  await assert.rejects(
+    () =>
+      verifyShiftSelfie({
+        userId: "seller-live",
+        purpose: "START",
+        facePhotoInput: frame1,
+        requireChallenge: true,
+        referenceEmbedding: sellerEmbedding,
+      }),
+    (err: unknown) => err instanceof HttpError && err.status === 400 && /Live motion verification/i.test(err.message)
+  );
+
+  // 2. Identical frame1 & frame2 (replayed static image) is rejected with 403
+  await assert.rejects(
+    () =>
+      verifyShiftSelfie({
+        userId: "seller-live",
+        purpose: "START",
+        facePhotoInput: frame1,
+        challengePhotoInput: frame1,
+        challengeType: "TURN_LEFT",
+        requireChallenge: true,
+        referenceEmbedding: sellerEmbedding,
+      }),
+    (err: unknown) => err instanceof HttpError && err.status === 403 && /static\/replayed/i.test(err.message)
+  );
+
+  // 3. Two different camera frames showing a static photo on phone/laptop (no 3D head movement) -> rejected with 403
+  await assert.rejects(
+    () =>
+      verifyShiftSelfie({
+        userId: "seller-live",
+        purpose: "START",
+        facePhotoInput: frame1,
+        challengePhotoInput: frame2,
+        challengeType: "TURN_LEFT",
+        requireChallenge: true,
+        referenceEmbedding: sellerEmbedding,
+      }),
+    (err: unknown) => err instanceof HttpError && err.status === 403 && /head movement not detected/i.test(err.message)
+  );
+
+  // 4. Genuine 3D live head turn passes with FACE_MATCH_VERIFIED
+  const okRes = await verifyShiftSelfie({
+    userId: "seller-live",
+    purpose: "START",
+    facePhotoInput: frame1,
+    challengePhotoInput: frame2,
+    challengeType: "TURN_LEFT",
+    requireChallenge: true,
+    referenceEmbedding: sellerEmbedding,
+  });
+  assert.equal(okRes.verified, true);
+  assert.equal(okRes.matched, true);
+});

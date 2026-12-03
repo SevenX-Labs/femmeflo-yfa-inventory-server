@@ -2,6 +2,8 @@ import { z } from "zod";
 
 export const verifyShiftFaceSchema = z.strictObject({
   facePhoto: z.string().trim().min(32, "Face photo is required").max(7_000_000),
+  challengePhoto: z.string().trim().min(32, "Live challenge photo is required").max(7_000_000).optional(),
+  challengeType: z.enum(["TURN_LEFT", "TURN_RIGHT", "NOD"]).optional(),
   purpose: z.enum(["START", "END"]).default("START"),
 });
 

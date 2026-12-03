@@ -10,14 +10,29 @@ import { compressImageBuffer, getStorageProvider } from "./storage.service.js";
 
 const require = createRequire(import.meta.url);
 
+export interface FacePoseSignals {
+  yaw: number;
+  pitch: number;
+  roll: number;
+  noseOffsetRatio: number;
+  boxWidth: number;
+  boxHeight: number;
+}
+
 export interface ExtractedFaceDescriptor {
   embedding: number[];
   detectionScore: number;
   realScore: number;
+  liveScore?: number;
+  pose?: FacePoseSignals | null;
+}
+
+export interface ExtractFaceOptions {
+  requireLive?: boolean;
 }
 
 export interface FaceVerificationEngine {
-  extractDescriptor(buffer: Buffer): Promise<ExtractedFaceDescriptor>;
+  extractDescriptor(buffer: Buffer, options?: ExtractFaceOptions): Promise<ExtractedFaceDescriptor>;
   compareDescriptors(liveEmbedding: number[], referenceEmbedding: number[]): number;
 }
 
@@ -96,6 +111,13 @@ type HumanModuleShape = {
         boxScore?: number;
         score?: number;
         real?: number;
+        live?: number;
+        boxRaw?: [number, number, number, number];
+        meshRaw?: Array<[number, number, number?]>;
+        annotations?: Record<string, Array<[number, number, number?]>>;
+        rotation?: {
+          angle?: { roll?: number; yaw?: number; pitch?: number };
+        } | null;
         embedding?: number[];
       }>;
     }>;
@@ -123,6 +145,7 @@ async function getHumanRuntime() {
         debug: false,
         async: true,
         cacheModels: true,
+        skipAllowed: false,
         filter: { enabled: false },
         gesture: { enabled: false },
         body: { enabled: false },
@@ -131,13 +154,13 @@ async function getHumanRuntime() {
         segmentation: { enabled: false },
         face: {
           enabled: true,
-          detector: { enabled: true, maxDetected: 5, minConfidence: 0.35, return: false, rotation: false },
+          detector: { enabled: true, maxDetected: 5, minConfidence: 0.35, return: false, rotation: true },
           mesh: { enabled: true },
           iris: { enabled: false },
           emotion: { enabled: false },
           description: { enabled: true, minConfidence: 0.2 },
           antispoof: { enabled: true },
-          liveness: { enabled: false },
+          liveness: { enabled: true },
         },
       });
 
@@ -169,7 +192,8 @@ async function getHumanRuntime() {
 }
 
 export const defaultHumanFaceEngine: FaceVerificationEngine = {
-  async extractDescriptor(buffer: Buffer): Promise<ExtractedFaceDescriptor> {
+  async extractDescriptor(buffer: Buffer, options?: ExtractFaceOptions): Promise<ExtractedFaceDescriptor> {
+    const requireLive = options?.requireLive ?? false;
     const { data, info } = await sharp(buffer)
       .rotate()
       .resize({
@@ -223,12 +247,53 @@ export const defaultHumanFaceEngine: FaceVerificationEngine = {
       );
     }
 
-    if (typeof face.real === "number" && face.real < 0.25) {
-      throw new HttpError(
-        403,
-        "Live face check failed (flat screen or photo glare detected). Please scan directly with the live camera."
-      );
+    // Note: Human's face.ts only sets res.real / res.live when truthy; missing/0 means spoof (0) when enabled
+    const realScore = typeof face.real === "number" ? face.real : 0;
+    const liveScore = typeof face.live === "number" ? face.live : 0;
+    const boxWidth = Array.isArray(face.boxRaw) ? Number(face.boxRaw[2] ?? 0) : 0;
+    const boxHeight = Array.isArray(face.boxRaw) ? Number(face.boxRaw[3] ?? 0) : 0;
+
+    if (requireLive) {
+      if (boxWidth > 0 && (boxWidth < 0.14 || boxHeight < 0.14)) {
+        throw new HttpError(
+          403,
+          "Face is too small or framed inside another device screen. Hold the phone closer to your real face."
+        );
+      }
+
+      if (realScore < 0.55 || liveScore < 0.52 || (realScore < 0.68 && liveScore < 0.68)) {
+        throw new HttpError(
+          403,
+          "Live human check failed (phone/laptop screen or photo detected). Scan your live face directly in clear light."
+        );
+      }
     }
+
+    const leftEyePts = face.annotations?.leftEyeLower0 || face.annotations?.leftEyeIris;
+    const rightEyePts = face.annotations?.rightEyeLower0 || face.annotations?.rightEyeIris;
+    const nosePts = face.annotations?.noseTip;
+    let noseOffsetRatio = 0;
+    if (leftEyePts?.[0] && rightEyePts?.[0] && nosePts?.[0]) {
+      const lx = Number(leftEyePts[0][0] ?? 0);
+      const rx = Number(rightEyePts[0][0] ?? 0);
+      const nx = Number(nosePts[0][0] ?? 0);
+      const eyeSpan = Math.abs(rx - lx);
+      if (eyeSpan > 1) {
+        const midX = (lx + rx) / 2;
+        noseOffsetRatio = (nx - midX) / eyeSpan;
+      }
+    }
+
+    const pose: FacePoseSignals | null = face.rotation?.angle
+      ? {
+          yaw: Number(face.rotation.angle.yaw ?? 0),
+          pitch: Number(face.rotation.angle.pitch ?? 0),
+          roll: Number(face.rotation.angle.roll ?? 0),
+          noseOffsetRatio,
+          boxWidth,
+          boxHeight,
+        }
+      : null;
 
     const embedding = Array.isArray(face.embedding) ? face.embedding.map(Number) : [];
     if (embedding.length < 16) {
@@ -241,7 +306,9 @@ export const defaultHumanFaceEngine: FaceVerificationEngine = {
     return {
       embedding,
       detectionScore,
-      realScore: typeof face.real === "number" ? face.real : 1.0,
+      realScore,
+      liveScore,
+      pose,
     };
   },
 
@@ -305,7 +372,7 @@ export async function uploadUserReferenceFace(
   facePhotoInput: string
 ): Promise<{ facePhotoUrl: string; faceEmbedding: number[] }> {
   const { buffer, mimeType } = decodeBase64Image(facePhotoInput);
-  const descriptor = await activeFaceEngine.extractDescriptor(buffer);
+  const descriptor = await activeFaceEngine.extractDescriptor(buffer, { requireLive: false });
   const compressed = await compressImageBuffer(buffer, mimeType);
   const storagePath = `user-faces/${userKey}-${Date.now()}.${compressed.extension}`;
   const uploaded = await getStorageProvider().uploadFile(
@@ -363,12 +430,70 @@ export async function verifyShiftSelfie(params: {
   userId: string;
   purpose: ShiftFacePurpose;
   facePhotoInput: string;
+  challengePhotoInput?: string | null;
+  challengeType?: "TURN_LEFT" | "TURN_RIGHT" | "NOD" | null;
+  requireChallenge?: boolean;
   referenceEmbedding: number[];
   referencePhotoUrl?: string | null;
 }): Promise<ShiftFaceVerificationResult> {
-  const { userId, purpose, facePhotoInput, referenceEmbedding, referencePhotoUrl } = params;
+  const {
+    userId,
+    purpose,
+    facePhotoInput,
+    challengePhotoInput,
+    requireChallenge = false,
+    referenceEmbedding,
+    referencePhotoUrl,
+  } = params;
   const { buffer, mimeType } = decodeBase64Image(facePhotoInput);
-  const liveDescriptor = await activeFaceEngine.extractDescriptor(buffer);
+  const liveDescriptor = await activeFaceEngine.extractDescriptor(buffer, { requireLive: true });
+
+  if (requireChallenge && !challengePhotoInput) {
+    throw new HttpError(
+      400,
+      "Live motion verification is required. Please follow the head-turn prompt in front of the camera."
+    );
+  }
+
+  if (challengePhotoInput) {
+    const { buffer: challengeBuffer } = decodeBase64Image(challengePhotoInput);
+    if (Buffer.compare(buffer, challengeBuffer) === 0) {
+      throw new HttpError(
+        403,
+        "Live human check failed (static/replayed image detected). Please move your head naturally when prompted."
+      );
+    }
+
+    const challengeDescriptor = await activeFaceEngine.extractDescriptor(challengeBuffer, {
+      requireLive: true,
+    });
+
+    const frameConsistency = activeFaceEngine.compareDescriptors(
+      liveDescriptor.embedding,
+      challengeDescriptor.embedding
+    );
+    if (frameConsistency < 0.58) {
+      throw new HttpError(
+        403,
+        "Face changed during liveness check. Keep only your live face inside the scanner during both steps."
+      );
+    }
+
+    if (liveDescriptor.pose && challengeDescriptor.pose) {
+      const yawDelta = Math.abs(challengeDescriptor.pose.yaw - liveDescriptor.pose.yaw);
+      const pitchDelta = Math.abs(challengeDescriptor.pose.pitch - liveDescriptor.pose.pitch);
+      const noseShift = Math.abs(
+        challengeDescriptor.pose.noseOffsetRatio - liveDescriptor.pose.noseOffsetRatio
+      );
+      const movedHeadIn3D = yawDelta >= 0.06 || pitchDelta >= 0.06 || noseShift >= 0.045;
+      if (!movedHeadIn3D) {
+        throw new HttpError(
+          403,
+          "Live head movement not detected (static photo or screen detected). Turn your head slightly when prompted."
+        );
+      }
+    }
+  }
 
   let effectiveRefEmbedding = Array.isArray(referenceEmbedding) ? referenceEmbedding : [];
 
@@ -383,7 +508,7 @@ export async function verifyShiftSelfie(params: {
       const resp = await fetch(referencePhotoUrl);
       if (resp.ok) {
         const refBuf = Buffer.from(await resp.arrayBuffer());
-        const refDesc = await activeFaceEngine.extractDescriptor(refBuf);
+        const refDesc = await activeFaceEngine.extractDescriptor(refBuf, { requireLive: false });
         effectiveRefEmbedding = refDesc.embedding;
       }
     } catch {
