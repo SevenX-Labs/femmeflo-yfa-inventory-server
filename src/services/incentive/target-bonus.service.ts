@@ -11,7 +11,8 @@ import {
 } from "./incentive.calculator.js";
 
 export function buildTargetBonusReason(period: SalesTargetPeriod, periodLabel: string): string {
-  return `Target Bonus • ${period === "DAILY" ? "Daily" : "Monthly"} (${periodLabel})`;
+  const periodTitle = period === "DAILY" ? "Daily" : period === "WEEKLY" ? "Weekly" : "Monthly";
+  return `Target Bonus • ${periodTitle} (${periodLabel})`;
 }
 
 export interface TargetBonusAdjustmentRow {

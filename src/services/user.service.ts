@@ -44,7 +44,7 @@ function cleanStr(val?: string | null): string | null {
 
 function normalizeCreateTargetFields(input: {
   salesTargetPackets?: number | null | undefined;
-  salesTargetPeriod?: "DAILY" | "MONTHLY" | undefined;
+  salesTargetPeriod?: "DAILY" | "WEEKLY" | "MONTHLY" | undefined;
   targetBonusPaise?: number | null | undefined;
   dailyTarget?: number | null | undefined;
 }) {
@@ -52,7 +52,7 @@ function normalizeCreateTargetFields(input: {
     input.salesTargetPackets !== undefined ? input.salesTargetPackets : input.dailyTarget;
   const salesTargetPackets =
     typeof rawPackets === "number" && rawPackets > 0 ? Math.round(rawPackets) : null;
-  const salesTargetPeriod: "DAILY" | "MONTHLY" =
+  const salesTargetPeriod: "DAILY" | "WEEKLY" | "MONTHLY" =
     input.salesTargetPeriod ??
     (input.salesTargetPackets === undefined && input.dailyTarget ? "DAILY" : "MONTHLY");
   const targetBonusPaise =

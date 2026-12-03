@@ -12,9 +12,11 @@ import { HttpError } from "../../middleware/validation.js";
 import {
   calculateUserIncentiveSummary,
   calculatePayoutAllocations,
+  computeTargetHistory,
   getCurrentAndPreviousPeriod,
   type PeriodEarning,
 } from "../incentive/incentive.calculator.js";
+import { realtimeHub } from "../realtime/realtime.service.js";
 import {
   syncTargetBonusInTransaction,
   syncUserTargetBonusAdjustment,
@@ -144,9 +146,31 @@ export function createAdminIncentiveService(database: PrismaClient) {
         effectiveRatePaise
       );
 
+      const targetHistory = computeTargetHistory(
+        {
+          salesTargetPackets: updatedUser.salesTargetPackets,
+          salesTargetPeriod: updatedUser.salesTargetPeriod,
+          targetBonusPaise: updatedUser.targetBonusPaise,
+        },
+        sales,
+        syncedAdjustments,
+        now
+      );
+
+      realtimeHub.publish({
+        type: "SALE_STATUS_UPDATE",
+        actorId: adminId,
+        role: "ADMIN",
+        entityId: userId,
+        action: "TARGET_UPDATED",
+        targetUserIds: [userId],
+        targetRoles: ["ADMIN", "MANAGER", "SELLER"],
+      });
+
       return {
         user: updatedUser,
         targetProgress: progress,
+        targetHistory,
         summary,
       };
     });
@@ -534,6 +558,17 @@ export function createAdminIncentiveService(database: PrismaClient) {
         effectiveRatePaise
       );
 
+      const targetHistory = computeTargetHistory(
+        {
+          salesTargetPackets: user.salesTargetPackets,
+          salesTargetPeriod: user.salesTargetPeriod,
+          targetBonusPaise: user.targetBonusPaise,
+        },
+        sales,
+        resolvedAdjustments,
+        now
+      );
+
       return {
         user: {
           id: user.id,
@@ -556,6 +591,7 @@ export function createAdminIncentiveService(database: PrismaClient) {
           targetBonusPaise: targetProgress.bonusPaise,
         },
         targetProgress,
+        targetHistory,
         summary: {
           ...summary,
           earnedPaise: summary.salesIncentivePaise,

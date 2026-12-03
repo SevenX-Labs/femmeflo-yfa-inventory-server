@@ -26,7 +26,7 @@ const userFields = {
     .positive("Target packets must be greater than zero")
     .max(1_000_000)
     .nullish(),
-  salesTargetPeriod: z.enum(["DAILY", "MONTHLY"]).optional(),
+  salesTargetPeriod: z.enum(["DAILY", "WEEKLY", "MONTHLY"]).optional(),
   targetBonusPaise: z.coerce
     .number()
     .int("Target bonus must be a whole number in paise")

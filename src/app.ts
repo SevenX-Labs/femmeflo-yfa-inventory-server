@@ -8,6 +8,7 @@ import { errorHandler, notFound } from "./middleware/error.middleware.js";
 import { setupSwagger } from "./config/swagger.js";
 import { globalApiRateLimiter } from "./middleware/rate-limit.middleware.js";
 import { networkPerformanceLogger } from "./middleware/performance.middleware.js";
+import { createTranslateRoutes } from "./routes/translate.routes.js";
 
 type AppOptions = {
   corsOrigins: string[];
@@ -155,6 +156,9 @@ export function createApp({
     app.use("/api/v1/seller/auth", sellerAuthRoutes);
   }
   if (userRoutes) app.use("/api/v1", userRoutes);
+  const translateRoutes = createTranslateRoutes();
+  app.use("/api/translate", translateRoutes);
+  app.use("/api/v1/translate", translateRoutes);
   app.use(notFound);
   app.use(errorHandler);
   return app;

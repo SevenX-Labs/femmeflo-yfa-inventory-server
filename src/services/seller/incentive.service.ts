@@ -1,5 +1,8 @@
 import type { PrismaClient } from "../../generated/prisma/client.js";
-import { calculateUserIncentiveSummary } from "../incentive/incentive.calculator.js";
+import {
+  calculateUserIncentiveSummary,
+  computeTargetHistory,
+} from "../incentive/incentive.calculator.js";
 import { syncUserTargetBonusAdjustment } from "../incentive/target-bonus.service.js";
 import { DEFAULT_INCENTIVE_RATE_PAISE, getCachedBusinessSettings } from "../settings.cache.js";
 
@@ -143,6 +146,16 @@ export function createSellerIncentiveService(database: PrismaClient) {
         salesTargetPeriod: targetProgress.period,
         targetBonusPaise: targetProgress.bonusPaise,
         targetProgress,
+        targetHistory: computeTargetHistory(
+          {
+            salesTargetPackets: sellerUser?.salesTargetPackets ?? null,
+            salesTargetPeriod: sellerUser?.salesTargetPeriod ?? "MONTHLY",
+            targetBonusPaise: sellerUser?.targetBonusPaise ?? null,
+          },
+          sales,
+          resolvedAdjustments,
+          now
+        ),
         items,
         months: summary.periods,
         adjustments: resolvedAdjustments,

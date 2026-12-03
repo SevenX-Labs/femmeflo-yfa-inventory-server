@@ -8,6 +8,8 @@ export function createManagerIncentiveRoutes(database: PrismaClient) {
   const controller = createManagerIncentiveController(createManagerIncentiveService(database));
 
   router.get("/", controller.getIncentives);
+  router.get("/sellers/:id", controller.getTeamSellerDetails);
+  router.patch("/sellers/:id/target", controller.updateTeamSellerTarget);
 
   return router;
 }

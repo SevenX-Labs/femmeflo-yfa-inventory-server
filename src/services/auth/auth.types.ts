@@ -24,7 +24,7 @@ export type AuthUser = {
   permissions: string[];
   isSeller?: boolean;
   salesTargetPackets?: number | null;
-  salesTargetPeriod?: "DAILY" | "MONTHLY";
+  salesTargetPeriod?: "DAILY" | "WEEKLY" | "MONTHLY";
   targetBonusPaise?: number | null;
   facePhotoUrl?: string | null;
 };

@@ -31,7 +31,7 @@ export const updateUserTargetSchema = z.strictObject({
     .positive("Target packets must be greater than zero")
     .max(1_000_000, "Target packets cannot exceed 1,000,000")
     .nullable(),
-  salesTargetPeriod: z.enum(["DAILY", "MONTHLY"]).default("MONTHLY"),
+  salesTargetPeriod: z.enum(["DAILY", "WEEKLY", "MONTHLY"]).default("MONTHLY"),
   targetBonusPaise: z.coerce
     .number()
     .int("Bonus amount must be a whole number in paise")
@@ -54,7 +54,7 @@ export const bulkUpdateUserTargetSchema = z.strictObject({
     .positive("Target packets must be greater than zero")
     .max(1_000_000, "Target packets cannot exceed 1,000,000")
     .nullable(),
-  salesTargetPeriod: z.enum(["DAILY", "MONTHLY"]).default("MONTHLY"),
+  salesTargetPeriod: z.enum(["DAILY", "WEEKLY", "MONTHLY"]).default("MONTHLY"),
   targetBonusPaise: z.coerce
     .number()
     .int("Bonus amount must be a whole number in paise")

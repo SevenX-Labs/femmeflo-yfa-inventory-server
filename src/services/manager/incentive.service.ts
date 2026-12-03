@@ -2,9 +2,16 @@ import type { PrismaClient } from "../../generated/prisma/client.js";
 import type { PublicUser } from "../auth/auth.types.js";
 import {
   calculateUserIncentiveSummary,
+  computeTargetHistory,
   getCurrentAndPreviousPeriod,
 } from "../incentive/incentive.calculator.js";
-import { syncUserTargetBonusAdjustment } from "../incentive/target-bonus.service.js";
+import {
+  syncTargetBonusInTransaction,
+  syncUserTargetBonusAdjustment,
+} from "../incentive/target-bonus.service.js";
+import type { UpdateUserTargetInput } from "../../controller/incentive.validation.js";
+import { HttpError } from "../../middleware/validation.js";
+import { realtimeHub } from "../realtime/realtime.service.js";
 import { DEFAULT_INCENTIVE_RATE_PAISE, getCachedBusinessSettings } from "../settings.cache.js";
 
 export function createManagerIncentiveService(database: PrismaClient) {
@@ -103,6 +110,17 @@ export function createManagerIncentiveService(database: PrismaClient) {
         personalRatePaise
       );
 
+      const personalTargetHistory = computeTargetHistory(
+        {
+          salesTargetPackets: managerRecord?.salesTargetPackets ?? null,
+          salesTargetPeriod: managerRecord?.salesTargetPeriod ?? "MONTHLY",
+          targetBonusPaise: managerRecord?.targetBonusPaise ?? null,
+        },
+        personalSales,
+        resolvedPersonalAdjustments,
+        now
+      );
+
       const personal = {
         summary: {
           effectiveRatePaise: personalRatePaise,
@@ -135,6 +153,7 @@ export function createManagerIncentiveService(database: PrismaClient) {
         salesTargetPeriod: personalTargetProgress.period,
         targetBonusPaise: personalTargetProgress.bonusPaise,
         targetProgress: personalTargetProgress,
+        targetHistory: personalTargetHistory,
         items: personalSales.map((s) => {
           const itemRate = s.incentiveRatePaise ?? personalRatePaise;
           return {
@@ -271,6 +290,16 @@ export function createManagerIncentiveService(database: PrismaClient) {
             now,
             memberRatePaise
           );
+          const targetHistory = computeTargetHistory(
+            {
+              salesTargetPackets: seller.salesTargetPackets,
+              salesTargetPeriod: seller.salesTargetPeriod,
+              targetBonusPaise: seller.targetBonusPaise,
+            },
+            sales,
+            adjustments,
+            now
+          );
           const territory = [seller.village, seller.district, seller.state].filter(Boolean).join(", ") || "Unassigned";
 
           return {
@@ -299,6 +328,7 @@ export function createManagerIncentiveService(database: PrismaClient) {
             salesTargetPeriod: targetProgress.period,
             targetBonusPaise: targetProgress.bonusPaise,
             targetProgress,
+            targetHistory,
           };
         })
       );
@@ -392,6 +422,309 @@ export function createManagerIncentiveService(database: PrismaClient) {
         personal,
         team,
       };
+    },
+
+    getTeamMemberIncentiveDetails: async (manager: PublicUser, sellerId: string) => {
+      const settings = await getCachedBusinessSettings(database);
+      const seller = await database.user.findFirst({
+        where: {
+          id: sellerId,
+          managerId: manager.id,
+          role: "SELLER",
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          role: true,
+          employeeCode: true,
+          designation: true,
+          state: true,
+          district: true,
+          village: true,
+          incentiveRatePaise: true,
+          salesTargetPackets: true,
+          salesTargetPeriod: true,
+          targetBonusPaise: true,
+        },
+      });
+
+      if (!seller) {
+        throw new HttpError(404, "Seller not found under your team");
+      }
+
+      const now = new Date();
+      const [sales, adjustments, payouts] = await Promise.all([
+        database.sale.findMany({
+          where: { sellerId: seller.id, status: { in: ["CONFIRMED", "COMPLETED"] } },
+          orderBy: { confirmedAt: "desc" },
+          include: {
+            customer: { select: { id: true, shopName: true, contactName: true } },
+          },
+        }),
+        database.incentiveAdjustment.findMany({
+          where: { userId: seller.id },
+          orderBy: { adjustmentDate: "desc" },
+          select: {
+            id: true,
+            type: true,
+            amountPaise: true,
+            reason: true,
+            adjustmentDate: true,
+            createdAt: true,
+          },
+        }),
+        database.incentivePayout.findMany({
+          where: { userId: seller.id },
+          orderBy: { paymentDate: "desc" },
+          select: {
+            id: true,
+            amountPaise: true,
+            paymentDate: true,
+            paymentMethod: true,
+            referenceId: true,
+            remarks: true,
+            createdAt: true,
+            allocations: {
+              select: {
+                periodYear: true,
+                periodMonth: true,
+                amountPaise: true,
+              },
+            },
+          },
+        }),
+      ]);
+
+      const defaultRatePaise = settings.incentiveRatePaise ?? DEFAULT_INCENTIVE_RATE_PAISE;
+      const effectiveRatePaise = seller.incentiveRatePaise ?? defaultRatePaise;
+
+      const { progress: targetProgress, createdAdjustment } =
+        await syncUserTargetBonusAdjustment(database, {
+          userId: seller.id,
+          salesTargetPackets: seller.salesTargetPackets,
+          salesTargetPeriod: seller.salesTargetPeriod,
+          targetBonusPaise: seller.targetBonusPaise,
+          confirmedSales: sales,
+          existingAdjustments: adjustments,
+          actorUserId: manager.id,
+          referenceDate: now,
+        });
+
+      const resolvedAdjustments = createdAdjustment
+        ? [
+            {
+              id: createdAdjustment.id,
+              type: createdAdjustment.type,
+              amountPaise: createdAdjustment.amountPaise,
+              reason: createdAdjustment.reason,
+              adjustmentDate: createdAdjustment.adjustmentDate,
+              createdAt: createdAdjustment.createdAt,
+            },
+            ...adjustments,
+          ]
+        : adjustments;
+
+      const summary = calculateUserIncentiveSummary(
+        seller.id,
+        sales,
+        resolvedAdjustments,
+        payouts,
+        now,
+        effectiveRatePaise
+      );
+
+      const targetHistory = computeTargetHistory(
+        {
+          salesTargetPackets: seller.salesTargetPackets,
+          salesTargetPeriod: seller.salesTargetPeriod,
+          targetBonusPaise: seller.targetBonusPaise,
+        },
+        sales,
+        resolvedAdjustments,
+        now
+      );
+
+      return {
+        user: {
+          ...seller,
+          effectiveRatePaise,
+          effectiveRateRupees: effectiveRatePaise / 100,
+          isCustomRate: seller.incentiveRatePaise !== null && seller.incentiveRatePaise !== undefined,
+          salesTargetPackets: targetProgress.targetPackets,
+          salesTargetPeriod: targetProgress.period,
+          targetBonusPaise: targetProgress.bonusPaise,
+        },
+        targetProgress,
+        targetHistory,
+        summary: {
+          ...summary,
+          earnedPaise: summary.salesIncentivePaise,
+          paidPaise: summary.totalPaidPaise,
+        },
+        adjustments: resolvedAdjustments,
+        payouts,
+        sales: sales.map((s) => {
+          const itemRate = s.incentiveRatePaise ?? effectiveRatePaise;
+          return {
+            id: s.id,
+            confirmedAt: s.confirmedAt ?? s.createdAt,
+            customer: s.customer,
+            quantity: s.quantity,
+            totalPaise: s.totalPaise,
+            incentiveRatePaise: itemRate,
+            incentiveAmountPaise: s.incentiveAmountPaise ?? s.quantity * itemRate,
+          };
+        }),
+      };
+    },
+
+    updateTeamMemberTarget: async (
+      manager: PublicUser,
+      sellerId: string,
+      input: UpdateUserTargetInput
+    ) => {
+      const [settings, seller] = await Promise.all([
+        getCachedBusinessSettings(database),
+        database.user.findFirst({
+          where: {
+            id: sellerId,
+            managerId: manager.id,
+            role: "SELLER",
+            active: true,
+          },
+          select: { id: true, name: true, role: true, incentiveRatePaise: true },
+        }),
+      ]);
+
+      if (!seller) {
+        throw new HttpError(404, "Seller not found under your team");
+      }
+
+      const normalizedPackets =
+        input.salesTargetPackets !== null && input.salesTargetPackets > 0
+          ? Math.round(input.salesTargetPackets)
+          : null;
+      const normalizedBonus =
+        normalizedPackets !== null &&
+        typeof input.targetBonusPaise === "number" &&
+        input.targetBonusPaise > 0
+          ? Math.round(input.targetBonusPaise)
+          : null;
+      const effectiveRatePaise =
+        seller.incentiveRatePaise ?? settings.incentiveRatePaise ?? DEFAULT_INCENTIVE_RATE_PAISE;
+      const now = new Date();
+
+      return database.$transaction(async (tx) => {
+        const updatedUser = await tx.user.update({
+          where: { id: seller.id },
+          data: {
+            salesTargetPackets: normalizedPackets,
+            salesTargetPeriod: input.salesTargetPeriod,
+            targetBonusPaise: normalizedBonus,
+          },
+          select: {
+            id: true,
+            name: true,
+            role: true,
+            salesTargetPackets: true,
+            salesTargetPeriod: true,
+            targetBonusPaise: true,
+          },
+        });
+
+        const [sales, adjustments, payouts] = await Promise.all([
+          tx.sale.findMany({
+            where: { sellerId: seller.id, status: { in: ["CONFIRMED", "COMPLETED"] } },
+            select: {
+              id: true,
+              quantity: true,
+              totalPaise: true,
+              incentiveRatePaise: true,
+              incentiveAmountPaise: true,
+              confirmedAt: true,
+              createdAt: true,
+            },
+          }),
+          tx.incentiveAdjustment.findMany({
+            where: { userId: seller.id },
+            orderBy: { adjustmentDate: "desc" },
+            select: {
+              id: true,
+              type: true,
+              amountPaise: true,
+              reason: true,
+              adjustmentDate: true,
+              createdAt: true,
+            },
+          }),
+          tx.incentivePayout.findMany({
+            where: { userId: seller.id },
+            select: {
+              id: true,
+              amountPaise: true,
+              paymentDate: true,
+              paymentMethod: true,
+              referenceId: true,
+              remarks: true,
+              createdAt: true,
+              allocations: true,
+            },
+          }),
+        ]);
+
+        const { progress, adjustments: syncedAdjustments } = await syncTargetBonusInTransaction(tx, {
+          userId: seller.id,
+          salesTargetPackets: updatedUser.salesTargetPackets,
+          salesTargetPeriod: updatedUser.salesTargetPeriod,
+          targetBonusPaise: updatedUser.targetBonusPaise,
+          confirmedSales: sales,
+          adjustments,
+          payouts,
+          effectiveRatePaise,
+          actorUserId: manager.id,
+          allowModifyExistingForActivePeriod: true,
+          referenceDate: now,
+        });
+
+        const summary = calculateUserIncentiveSummary(
+          seller.id,
+          sales,
+          syncedAdjustments,
+          payouts,
+          now,
+          effectiveRatePaise
+        );
+
+        const targetHistory = computeTargetHistory(
+          {
+            salesTargetPackets: updatedUser.salesTargetPackets,
+            salesTargetPeriod: updatedUser.salesTargetPeriod,
+            targetBonusPaise: updatedUser.targetBonusPaise,
+          },
+          sales,
+          syncedAdjustments,
+          now
+        );
+
+        realtimeHub.publish({
+          type: "SALE_STATUS_UPDATE",
+          actorId: manager.id,
+          role: "MANAGER",
+          entityId: seller.id,
+          action: "TARGET_UPDATED",
+          targetUserIds: [seller.id, manager.id],
+          targetRoles: ["ADMIN", "MANAGER", "SELLER"],
+        });
+
+        return {
+          user: updatedUser,
+          targetProgress: progress,
+          targetHistory,
+          summary,
+        };
+      });
     },
   };
 }
