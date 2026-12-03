@@ -5,6 +5,75 @@ import { uploadCustomerPhoto } from "./storage.service.js";
 import { forwardGeocode, isGpsAccuracyPoor, buildAddressQuery } from "./geocoding.service.js";
 import { istToUtcDate } from "../utils/timezone.utils.js";
 import { realtimeHub } from "./realtime/realtime.service.js";
+import { calculateDistanceMeters, DUPLICATE_CUSTOMER_RADIUS_METERS } from "../utils/geo.utils.js";
+
+function buildPhoneLookupVariants(phone: string): string[] {
+  const cleaned = phone.replace(/[\s\-()]/g, "");
+  const variants = new Set<string>([phone, cleaned]);
+  const digits = cleaned.replace(/\D/g, "");
+  if (digits.length >= 10) {
+    const last10 = digits.slice(-10);
+    variants.add(last10);
+    variants.add(`0${last10}`);
+    variants.add(`+91${last10}`);
+  }
+  return Array.from(variants);
+}
+
+function formatCustomerAreaLabel(c: { village?: string | null; district?: string | null; state?: string | null }): string {
+  return [c.village, c.district].filter(Boolean).join(", ");
+}
+
+async function assertNoNearbyDuplicateCustomer(
+  database: PrismaClient,
+  latitude: number,
+  longitude: number,
+  excludeCustomerId?: string
+): Promise<void> {
+  // ~0.001 deg (~110m) bounding box narrows DB scan before exact Haversine check
+  const latDelta = 0.001;
+  const lngDelta = 0.001;
+  const candidates = await database.customer.findMany({
+    where: {
+      active: true,
+      ...(excludeCustomerId ? { id: { not: excludeCustomerId } } : {}),
+      latitude: { gte: new Prisma.Decimal(latitude - latDelta), lte: new Prisma.Decimal(latitude + latDelta) },
+      longitude: { gte: new Prisma.Decimal(longitude - lngDelta), lte: new Prisma.Decimal(longitude + lngDelta) },
+    },
+    select: {
+      id: true,
+      shopName: true,
+      phone: true,
+      village: true,
+      district: true,
+      latitude: true,
+      longitude: true,
+    },
+  });
+
+  let nearest: (typeof candidates)[number] | null = null;
+  let minMeters = Infinity;
+
+  for (const candidate of candidates) {
+    if (candidate.latitude == null || candidate.longitude == null) continue;
+    const dist = calculateDistanceMeters(
+      { latitude, longitude },
+      { latitude: Number(candidate.latitude), longitude: Number(candidate.longitude) }
+    );
+    if (dist <= DUPLICATE_CUSTOMER_RADIUS_METERS && dist < minMeters) {
+      minMeters = dist;
+      nearest = candidate;
+    }
+  }
+
+  if (nearest) {
+    const areaLabel = formatCustomerAreaLabel(nearest);
+    throw new HttpError(
+      409,
+      `Shop "${nearest.shopName}" (${nearest.phone}${areaLabel ? `, ${areaLabel}` : ""}) already exists at this location (${Math.round(minMeters)}m away). Please use the existing shop instead.`
+    );
+  }
+}
 
 export type UserContext = {
   id: string;
@@ -83,11 +152,12 @@ export function createCustomerService(database: PrismaClient) {
   return {
     create: async (user: UserContext, input: CreateCustomerInput) => {
       // 1. Parallel validation: Category, duplicate phone check, and optional seller check
+      const phoneVariants = buildPhoneLookupVariants(input.phone);
       const [category, existingCustomer, seller] = await Promise.all([
         database.category.findUnique({ where: { id: input.categoryId } }),
         database.customer.findFirst({
-          where: { phone: input.phone },
-          select: { id: true, shopName: true, phone: true },
+          where: { phone: { in: phoneVariants } },
+          select: { id: true, shopName: true, phone: true, village: true, district: true },
         }),
         input.sellerId ? database.user.findUnique({ where: { id: input.sellerId } }) : null,
       ]);
@@ -97,7 +167,11 @@ export function createCustomerService(database: PrismaClient) {
       }
 
       if (existingCustomer) {
-        throw new HttpError(409, `A shopkeeper with this phone number (${input.phone}) already exists: ${existingCustomer.shopName}`);
+        const areaLabel = formatCustomerAreaLabel(existingCustomer);
+        throw new HttpError(
+          409,
+          `Shop "${existingCustomer.shopName}" with this contact number (${input.phone}) already exists${areaLabel ? ` in ${areaLabel}` : ""}. Please use the existing shop instead.`
+        );
       }
 
       // 2. Determine sellerId based on user role
@@ -202,6 +276,10 @@ export function createCustomerService(database: PrismaClient) {
         }
       }
 
+      if (finalLat !== undefined && finalLng !== undefined) {
+        await assertNoNearbyDuplicateCustomer(database, finalLat, finalLng);
+      }
+
       if (finalLat !== undefined) data["latitude"] = new Prisma.Decimal(finalLat);
       if (finalLng !== undefined) data["longitude"] = new Prisma.Decimal(finalLng);
 
@@ -247,24 +325,48 @@ export function createCustomerService(database: PrismaClient) {
         throw new HttpError(400, "At least one customer is required");
       }
 
-      // 1. Check duplicate phones within the batch itself
-      const phones = input.customers.map((c) => c.phone);
-      const duplicates = phones.filter((p, idx) => phones.indexOf(p) !== idx);
+      // 1. Check duplicate phones within the batch itself (normalized)
+      const normalizedBatchPhones = input.customers.map((c) => buildPhoneLookupVariants(c.phone)[1] ?? c.phone);
+      const duplicates = normalizedBatchPhones.filter((p, idx) => normalizedBatchPhones.indexOf(p) !== idx);
       if (duplicates.length > 0) {
         const dupList = Array.from(new Set(duplicates)).join(", ");
         throw new HttpError(400, `Duplicate phone numbers found within this batch: ${dupList}`);
       }
 
       // 2. Check if any phone already exists in DB
+      const allPhoneVariants = Array.from(new Set(input.customers.flatMap((c) => buildPhoneLookupVariants(c.phone))));
       const existingCustomers = await database.customer.findMany({
-        where: { phone: { in: phones } },
+        where: { phone: { in: allPhoneVariants } },
         select: { phone: true, shopName: true },
       });
       if (existingCustomers.length > 0) {
         const conflictMsg = existingCustomers
           .map((c) => `"${c.shopName}" (${c.phone})`)
           .join(", ");
-        throw new HttpError(409, `The following phone numbers are already registered in the database: ${conflictMsg}`);
+        throw new HttpError(409, `Shop already exists for these contact numbers: ${conflictMsg}. Please use the existing shops instead.`);
+      }
+
+      // 2b. Check duplicate coordinates within batch and against existing customers
+      const batchCoords: Array<{ idx: number; shopName: string; lat: number; lng: number }> = [];
+      for (let i = 0; i < input.customers.length; i++) {
+        const c = input.customers[i]!;
+        if (c.latitude !== undefined && c.latitude !== null && c.longitude !== undefined && c.longitude !== null) {
+          const lat = Number(c.latitude);
+          const lng = Number(c.longitude);
+          if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
+            for (const prev of batchCoords) {
+              const dist = calculateDistanceMeters({ latitude: lat, longitude: lng }, { latitude: prev.lat, longitude: prev.lng });
+              if (dist <= DUPLICATE_CUSTOMER_RADIUS_METERS) {
+                throw new HttpError(
+                  409,
+                  `Row ${i + 1} ("${c.shopName}") shares the same location (${Math.round(dist)}m) as row ${prev.idx + 1} ("${prev.shopName}").`
+                );
+              }
+            }
+            await assertNoNearbyDuplicateCustomer(database, lat, lng);
+            batchCoords.push({ idx: i, shopName: c.shopName, lat, lng });
+          }
+        }
       }
 
       // 3. Resolve seller ID
@@ -568,12 +670,17 @@ export function createCustomerService(database: PrismaClient) {
       if (input.shopName !== undefined) updateData["shopName"] = input.shopName;
       if (input.contactName !== undefined) updateData["contactName"] = input.contactName;
       if (input.phone !== undefined && input.phone !== existing.phone) {
+        const phoneVariants = buildPhoneLookupVariants(input.phone);
         const duplicate = await database.customer.findFirst({
-          where: { phone: input.phone, id: { not: id } },
-          select: { id: true, shopName: true },
+          where: { phone: { in: phoneVariants }, id: { not: id } },
+          select: { id: true, shopName: true, village: true, district: true },
         });
         if (duplicate) {
-          throw new HttpError(409, `Another shopkeeper with this phone number (${input.phone}) already exists: ${duplicate.shopName}`);
+          const areaLabel = formatCustomerAreaLabel(duplicate);
+          throw new HttpError(
+            409,
+            `Shop "${duplicate.shopName}" with this contact number (${input.phone}) already exists${areaLabel ? ` in ${areaLabel}` : ""}. Please use the existing shop instead.`
+          );
         }
         updateData["phone"] = input.phone;
       }
@@ -615,6 +722,10 @@ export function createCustomerService(database: PrismaClient) {
             // best-effort
           }
         }
+      }
+
+      if (finalLat !== undefined && finalLng !== undefined) {
+        await assertNoNearbyDuplicateCustomer(database, finalLat, finalLng, id);
       }
 
       if (finalLat !== undefined) updateData["latitude"] = new Prisma.Decimal(finalLat);

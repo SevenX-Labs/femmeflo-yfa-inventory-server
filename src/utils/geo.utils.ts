@@ -154,6 +154,18 @@ export function calculateHaversineDistanceKm(
   return EARTH_RADIUS_KM * c;
 }
 
+export const DUPLICATE_CUSTOMER_RADIUS_METERS = 30;
+
+/**
+ * Calculates distance in meters between two GPS coordinates using Haversine formula.
+ */
+export function calculateDistanceMeters(
+  pointA: GeoCoordinates,
+  pointB: GeoCoordinates
+): number {
+  return calculateHaversineDistanceKm(pointA, pointB) * 1000;
+}
+
 /**
  * Reusable Zod schema refinement for India coordinates.
  */
