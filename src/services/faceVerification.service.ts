@@ -446,7 +446,6 @@ export async function verifyShiftSelfie(params: {
     referencePhotoUrl,
   } = params;
   const { buffer, mimeType } = decodeBase64Image(facePhotoInput);
-  const liveDescriptor = await activeFaceEngine.extractDescriptor(buffer, { requireLive: true });
 
   if (requireChallenge && !challengePhotoInput) {
     throw new HttpError(
@@ -455,15 +454,21 @@ export async function verifyShiftSelfie(params: {
     );
   }
 
+  let challengeBuffer: Buffer | null = null;
   if (challengePhotoInput) {
-    const { buffer: challengeBuffer } = decodeBase64Image(challengePhotoInput);
+    const decodedChallenge = decodeBase64Image(challengePhotoInput);
+    challengeBuffer = decodedChallenge.buffer;
     if (Buffer.compare(buffer, challengeBuffer) === 0) {
       throw new HttpError(
         403,
         "Live human check failed (static/replayed image detected). Please move your head naturally when prompted."
       );
     }
+  }
 
+  const liveDescriptor = await activeFaceEngine.extractDescriptor(buffer, { requireLive: true });
+
+  if (challengeBuffer) {
     const challengeDescriptor = await activeFaceEngine.extractDescriptor(challengeBuffer, {
       requireLive: true,
     });
