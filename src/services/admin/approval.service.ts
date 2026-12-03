@@ -228,8 +228,10 @@ export function createAdminApprovalService(database: PrismaClient) {
         return { updatedSale, invoice };
       }, { timeout: 30000, maxWait: 10000 });
 
-      const pdfPath = await processInvoicePdf(database, result.invoice.id).catch(() => null);
-      const invoice = pdfPath ? { ...result.invoice, pdfPath } : result.invoice;
+      // Generate invoice PDF asynchronously so approval responds immediately
+      processInvoicePdf(database, result.invoice.id).catch((err) => {
+        console.error("[ApprovalService] Failed async PDF generation for invoice", result.invoice.id, err);
+      });
 
       // Broadcast real-time updates for approvals, sale status, and stock deduction
       const targetUserIds = [result.updatedSale.sellerId, adminId];
@@ -274,7 +276,7 @@ export function createAdminApprovalService(database: PrismaClient) {
         data: { sellerId: result.updatedSale.sellerId },
       });
 
-      return { ...result.updatedSale, invoice };
+      return { ...result.updatedSale, invoice: result.invoice };
     },
 
     reject: async (adminId: string, saleId: string, input: RejectSaleInput) => {
