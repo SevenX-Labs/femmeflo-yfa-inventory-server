@@ -66,14 +66,29 @@ async function googleMapsRouteKm(points: Coordinate[], apiKey: string): Promise<
 
 const STATIONARY_DEADBAND_KM = 0.06; // 60m indoor/stationary GPS drift threshold
 const GOOGLE_DIRECTIONS_MIN_STRAIGHT_KM = 0.12; // Skip road-snapping detours for sub-120m movements
+const MAX_PLAUSIBLE_LEG_KM = 250; // Ignore impossible GPS teleport jumps (>250 km in a single hop)
+
+function isValidIndiaCoord(c: Coordinate): boolean {
+  return (
+    Number.isFinite(c.lat) &&
+    Number.isFinite(c.lng) &&
+    !(c.lat === 0 && c.lng === 0) &&
+    c.lat >= 6 &&
+    c.lat <= 38 &&
+    c.lng >= 68 &&
+    c.lng <= 98
+  );
+}
 
 function collapseStationaryPoints(points: Coordinate[]): Coordinate[] {
-  if (points.length === 0) return [];
-  const filtered: Coordinate[] = [points[0]!];
-  for (let i = 1; i < points.length; i++) {
+  const valid = points.filter(isValidIndiaCoord);
+  if (valid.length === 0) return [];
+  const filtered: Coordinate[] = [valid[0]!];
+  for (let i = 1; i < valid.length; i++) {
     const prev = filtered[filtered.length - 1]!;
-    const curr = points[i]!;
-    if (haversineKm(prev, curr) >= STATIONARY_DEADBAND_KM) {
+    const curr = valid[i]!;
+    const legKm = haversineKm(prev, curr);
+    if (legKm >= STATIONARY_DEADBAND_KM && legKm <= MAX_PLAUSIBLE_LEG_KM) {
       filtered.push(curr);
     }
   }
