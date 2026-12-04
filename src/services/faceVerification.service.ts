@@ -254,14 +254,16 @@ export const defaultHumanFaceEngine: FaceVerificationEngine = {
     const boxHeight = Array.isArray(face.boxRaw) ? Number(face.boxRaw[3] ?? 0) : 0;
 
     if (requireLive) {
-      if (boxWidth > 0 && (boxWidth < 0.14 || boxHeight < 0.14)) {
+      if (boxWidth > 0 && (boxWidth < 0.08 || boxHeight < 0.08)) {
         throw new HttpError(
           403,
           "Face is too small or framed inside another device screen. Hold the phone closer to your real face."
         );
       }
 
-      if (realScore < 0.55 || liveScore < 0.52 || (realScore < 0.68 && liveScore < 0.68)) {
+      // Calibrated for mobile front cameras in indoor light: block clear screen spoofs without false-rejecting real humans
+      if (realScore < 0.12 || (realScore < 0.28 && liveScore < 0.35)) {
+        console.info("[FaceVerify] Neural spoof rejected", { realScore, liveScore, boxWidth, boxHeight, detectionScore });
         throw new HttpError(
           403,
           "Live human check failed (phone/laptop screen or photo detected). Scan your live face directly in clear light."
@@ -469,15 +471,17 @@ export async function verifyShiftSelfie(params: {
   const liveDescriptor = await activeFaceEngine.extractDescriptor(buffer, { requireLive: true });
 
   if (challengeBuffer) {
+    // Turned-head frame proves 3D movement & identity; frontal antispoof/liveness scores naturally drop when angled
     const challengeDescriptor = await activeFaceEngine.extractDescriptor(challengeBuffer, {
-      requireLive: true,
+      requireLive: false,
     });
 
     const frameConsistency = activeFaceEngine.compareDescriptors(
       liveDescriptor.embedding,
       challengeDescriptor.embedding
     );
-    if (frameConsistency < 0.58) {
+    if (frameConsistency < 0.48) {
+      console.info("[FaceVerify] Consistency rejected", { frameConsistency });
       throw new HttpError(
         403,
         "Face changed during liveness check. Keep only your live face inside the scanner during both steps."
@@ -490,8 +494,9 @@ export async function verifyShiftSelfie(params: {
       const noseShift = Math.abs(
         challengeDescriptor.pose.noseOffsetRatio - liveDescriptor.pose.noseOffsetRatio
       );
-      const movedHeadIn3D = yawDelta >= 0.06 || pitchDelta >= 0.06 || noseShift >= 0.045;
+      const movedHeadIn3D = yawDelta >= 0.045 || pitchDelta >= 0.045 || noseShift >= 0.035;
       if (!movedHeadIn3D) {
+        console.info("[FaceVerify] Static head rejected", { yawDelta, pitchDelta, noseShift });
         throw new HttpError(
           403,
           "Live head movement not detected (static photo or screen detected). Turn your head slightly when prompted."

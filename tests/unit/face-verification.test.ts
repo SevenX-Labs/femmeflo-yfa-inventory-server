@@ -330,4 +330,36 @@ test("Anti-spoof live human check blocks identical replay frames, missing challe
   });
   assert.equal(okRes.verified, true);
   assert.equal(okRes.matched, true);
+
+  // 5. Real indoor phone selfies with moderate neural scores (e.g. real=0.42, live=0.38) + head turn pass cleanly
+  let callIndoor = 0;
+  setFaceVerificationEngine({
+    async extractDescriptor(_buf, opts) {
+      callIndoor += 1;
+      return {
+        embedding: sellerEmbedding,
+        detectionScore: 0.90,
+        realScore: opts?.requireLive ? 0.42 : 0.20,
+        liveScore: opts?.requireLive ? 0.38 : 0.15,
+        pose:
+          callIndoor === 1
+            ? { yaw: 0.01, pitch: 0.0, roll: 0.0, noseOffsetRatio: 0.0, boxWidth: 0.25, boxHeight: 0.30 }
+            : { yaw: 0.14, pitch: 0.01, roll: 0.0, noseOffsetRatio: 0.09, boxWidth: 0.25, boxHeight: 0.30 },
+      };
+    },
+    compareDescriptors() {
+      return 0.85;
+    },
+  });
+
+  const indoorOk = await verifyShiftSelfie({
+    userId: "seller-live",
+    purpose: "START",
+    facePhotoInput: frame1,
+    challengePhotoInput: frame2,
+    challengeType: "TURN_RIGHT",
+    requireChallenge: true,
+    referenceEmbedding: sellerEmbedding,
+  });
+  assert.equal(indoorOk.verified, true);
 });
