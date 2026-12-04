@@ -261,8 +261,8 @@ export const defaultHumanFaceEngine: FaceVerificationEngine = {
         );
       }
 
-      // Calibrated for mobile front cameras in indoor light: block clear screen spoofs without false-rejecting real humans
-      if (realScore < 0.12 || (realScore < 0.28 && liveScore < 0.35)) {
+      // Calibrated for mobile front cameras: reject obvious flat-screen spoofs without false-rejecting real indoor faces
+      if (realScore < 0.20 || (realScore < 0.40 && liveScore < 0.42)) {
         console.info("[FaceVerify] Neural spoof rejected", { realScore, liveScore, boxWidth, boxHeight, detectionScore });
         throw new HttpError(
           403,
@@ -489,17 +489,56 @@ export async function verifyShiftSelfie(params: {
     }
 
     if (liveDescriptor.pose && challengeDescriptor.pose) {
+      // Step 1 must be reasonably front-facing so pre-angled photos cannot be reused
+      if (Math.abs(liveDescriptor.pose.yaw) > 0.28 || Math.abs(liveDescriptor.pose.noseOffsetRatio) > 0.18) {
+        console.info("[FaceVerify] Step 1 not frontal", liveDescriptor.pose);
+        throw new HttpError(
+          403,
+          "Step 1 must be front-facing. Look straight into the circle first, then turn when prompted."
+        );
+      }
+
       const yawDelta = Math.abs(challengeDescriptor.pose.yaw - liveDescriptor.pose.yaw);
       const pitchDelta = Math.abs(challengeDescriptor.pose.pitch - liveDescriptor.pose.pitch);
       const noseShift = Math.abs(
         challengeDescriptor.pose.noseOffsetRatio - liveDescriptor.pose.noseOffsetRatio
       );
-      const movedHeadIn3D = yawDelta >= 0.045 || pitchDelta >= 0.045 || noseShift >= 0.035;
-      if (!movedHeadIn3D) {
-        console.info("[FaceVerify] Static head rejected", { yawDelta, pitchDelta, noseShift });
+
+      // Require deliberate 3D horizontal turn for TURN_LEFT/TURN_RIGHT (ignores 2D tilt/hand-wobble on a phone screen)
+      const isNodChallenge = params.challengeType === "NOD";
+      const movedHeadIn3D = isNodChallenge
+        ? pitchDelta >= 0.14
+        : (yawDelta >= 0.12 && noseShift >= 0.055) || yawDelta >= 0.17 || noseShift >= 0.095;
+
+      // Also reject if Frame 2 triggers extreme screen spoof (0.00-0.14)
+      const frame2Spoofed =
+        typeof challengeDescriptor.realScore === "number" &&
+        challengeDescriptor.realScore < 0.14 &&
+        (challengeDescriptor.liveScore ?? 0) < 0.25;
+
+      if (frame2Spoofed) {
+        console.info("[FaceVerify] Frame 2 screen spoof rejected", {
+          real2: challengeDescriptor.realScore,
+          live2: challengeDescriptor.liveScore,
+        });
         throw new HttpError(
           403,
-          "Live head movement not detected (static photo or screen detected). Turn your head slightly when prompted."
+          "Live human check failed (mobile/laptop screen detected). Only a live human face is allowed."
+        );
+      }
+
+      if (!movedHeadIn3D) {
+        console.info("[FaceVerify] Static/2D photo rejected", {
+          challengeType: params.challengeType,
+          yawDelta,
+          pitchDelta,
+          noseShift,
+          real1: liveDescriptor.realScore,
+          live1: liveDescriptor.liveScore,
+        });
+        throw new HttpError(
+          403,
+          "Live 3D head turn not detected (photo or device screen blocked). Turn your face clearly left or right when prompted."
         );
       }
     }

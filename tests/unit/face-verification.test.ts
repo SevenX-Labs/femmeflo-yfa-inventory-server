@@ -243,14 +243,17 @@ test("Anti-spoof live human check blocks identical replay frames, missing challe
   setFaceVerificationEngine({
     async extractDescriptor() {
       frameCall += 1;
-      // Call 1 & 2 (static non-moving photo test): identical yaw & noseOffsetRatio
+      // Call 1 & 2 (holding Mobile 2 photo with small hand wobble/pitch tilt 0.05 rad): MUST BE REJECTED
       if (frameCall <= 2) {
         return {
           embedding: sellerEmbedding,
           detectionScore: 0.95,
           realScore: 0.91,
           liveScore: 0.90,
-          pose: { yaw: 0.01, pitch: 0.0, roll: 0.0, noseOffsetRatio: 0.0, boxWidth: 0.35, boxHeight: 0.42 },
+          pose:
+            frameCall === 1
+              ? { yaw: 0.01, pitch: 0.0, roll: 0.0, noseOffsetRatio: 0.0, boxWidth: 0.35, boxHeight: 0.42 }
+              : { yaw: 0.05, pitch: 0.08, roll: 0.06, noseOffsetRatio: 0.02, boxWidth: 0.35, boxHeight: 0.42 },
         };
       }
       // Call 3 (center) & Call 4 (turned head slightly left): genuine 3D yaw & nose shift
@@ -315,7 +318,7 @@ test("Anti-spoof live human check blocks identical replay frames, missing challe
         requireChallenge: true,
         referenceEmbedding: sellerEmbedding,
       }),
-    (err: unknown) => err instanceof HttpError && err.status === 403 && /head movement not detected/i.test(err.message)
+    (err: unknown) => err instanceof HttpError && err.status === 403 && /3D head turn not detected/i.test(err.message)
   );
 
   // 4. Genuine 3D live head turn passes with FACE_MATCH_VERIFIED
@@ -331,7 +334,7 @@ test("Anti-spoof live human check blocks identical replay frames, missing challe
   assert.equal(okRes.verified, true);
   assert.equal(okRes.matched, true);
 
-  // 5. Real indoor phone selfies with moderate neural scores (e.g. real=0.42, live=0.38) + head turn pass cleanly
+  // 5. Real indoor phone selfies with moderate neural scores (e.g. real=0.45, live=0.44) + clear head turn pass cleanly
   let callIndoor = 0;
   setFaceVerificationEngine({
     async extractDescriptor(_buf, opts) {
@@ -339,12 +342,12 @@ test("Anti-spoof live human check blocks identical replay frames, missing challe
       return {
         embedding: sellerEmbedding,
         detectionScore: 0.90,
-        realScore: opts?.requireLive ? 0.42 : 0.20,
-        liveScore: opts?.requireLive ? 0.38 : 0.15,
+        realScore: opts?.requireLive ? 0.45 : 0.22,
+        liveScore: opts?.requireLive ? 0.44 : 0.25,
         pose:
           callIndoor === 1
             ? { yaw: 0.01, pitch: 0.0, roll: 0.0, noseOffsetRatio: 0.0, boxWidth: 0.25, boxHeight: 0.30 }
-            : { yaw: 0.14, pitch: 0.01, roll: 0.0, noseOffsetRatio: 0.09, boxWidth: 0.25, boxHeight: 0.30 },
+            : { yaw: 0.19, pitch: 0.01, roll: 0.0, noseOffsetRatio: 0.11, boxWidth: 0.25, boxHeight: 0.30 },
       };
     },
     compareDescriptors() {
